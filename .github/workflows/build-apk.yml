@@ -1,0 +1,29 @@
+name: Build APK Admin Exam Online
+on: [push, workflow_dispatch]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+      - name: Download Logo Sekolah dari Google Drive
+        run: |
+          mkdir -p app/src/main/res/drawable
+          curl -L "https://drive.google.com/uc?export=download&id=1KZZymSyz_c9hLLoV2Rcx5_VrabMre6Db" -o /tmp/logo_raw
+          python3 -c "from PIL import Image; Image.open('/tmp/logo_raw').convert('RGBA').save('app/src/main/res/drawable/logo_sekolah.png')" || cp /tmp/logo_raw app/src/main/res/drawable/logo_sekolah.png
+      - name: Accept Android SDK Licenses
+        run: yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses || true
+      - uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: '8.7'
+      - name: Build Debug APK
+        run: gradle assembleDebug
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Admin-Exam-Online-Smeksapur
+          path: app/build/outputs/apk/debug/app-debug.apk
