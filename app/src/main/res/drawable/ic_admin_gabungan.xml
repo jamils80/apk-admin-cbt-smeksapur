@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Lapisan 1: Monitor Biru Exam Online -->
+    <item android:drawable="@drawable/ic_exam_online" />
+
+    <!-- Lapisan 2: Logo SMKN 1 Purwoasri di tengah layar -->
+    <item
+        android:drawable="@drawable/logo_sekolah"
+        android:width="32dp"
+        android:height="32dp"
+        android:gravity="center"
+        android:bottom="8dp" />
+
+    <!-- Lapisan 3: Lencana Operator Admin di pojok kanan bawah -->
+    <item
+        android:drawable="@drawable/ic_badge_admin"
+        android:width="34dp"
+        android:height="34dp"
+        android:gravity="bottom|end"
+        android:right="16dp"
+        android:bottom="18dp" />
+</layer-list>
