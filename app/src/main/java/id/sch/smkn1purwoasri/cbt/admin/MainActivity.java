@@ -1,12 +1,20 @@
-package id.sch.smkn1purwoasri.cbt;
+package id.sch.smkn1purwoasri.cbt.admin;
 
 import android.annotation.SuppressLint;
 import android.app.AlertDialog;
+import android.app.DownloadManager;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Color;
+import android.net.Uri;
 import android.os.Bundle;
+import android.os.Environment;
 import android.text.InputType;
 import android.view.Gravity;
+import android.webkit.CookieManager;
+import android.webkit.URLUtil;
+import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -16,24 +24,41 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.Toast;
 import androidx.activity.OnBackPressedCallback;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AppCompatActivity;
 
 public class MainActivity extends AppCompatActivity {
 
     private static final String URL_ONLINE = "https://jamils80.github.io/cbt-smeksapur/admin.html";
-private static final String URL_OFFLINE_DOMAIN = "http://cbt.smeksapur.local/cbt/proktor-lan.html";
+    private static final String URL_OFFLINE_DOMAIN = "http://cbt.smeksapur.local/cbt/proktor-lan.html";
     private static final String DEFAULT_IP_OFFLINE = "192.172.3.200";
 
     private WebView webView;
     private SharedPreferences prefs;
     private long backPressedTime = 0;
+    private ValueCallback<Uri[]> fileUploadCallback;
+
+    private final ActivityResultLauncher<Intent> filePickerLauncher =
+        registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
+            if (fileUploadCallback == null) return;
+            Uri[] results = null;
+            if (result.getResultCode() == RESULT_OK && result.getData() != null) {
+                String dataString = result.getData().getDataString();
+                if (dataString != null) {
+                    results = new Uri[]{Uri.parse(dataString)};
+                }
+            }
+            fileUploadCallback.onReceiveValue(results);
+            fileUploadCallback = null;
+        });
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
-        prefs = getSharedPreferences("CBT_MODE_PREFS", MODE_PRIVATE);
+        prefs = getSharedPreferences("CBT_ADMIN_MODE_PREFS", MODE_PRIVATE);
 
         FrameLayout rootLayout = new FrameLayout(this);
         webView = new WebView(this);
@@ -71,6 +96,41 @@ private static final String URL_OFFLINE_DOMAIN = "http://cbt.smeksapur.local/cbt
 
         webView.setWebViewClient(new WebViewClient());
 
+        // Mendukung upload bank soal / import data dari HP Admin
+        webView.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> filePathCallback, FileChooserParams fileChooserParams) {
+                if (fileUploadCallback != null) {
+                    fileUploadCallback.onReceiveValue(null);
+                }
+                fileUploadCallback = filePathCallback;
+                Intent intent = fileChooserParams.createIntent();
+                try {
+                    filePickerLauncher.launch(intent);
+                } catch (Exception e) {
+                    fileUploadCallback = null;
+                    return false;
+                }
+                return true;
+            }
+        });
+
+        // Mendukung unduh rekap nilai & kartu peserta dari HP Admin
+        webView.setDownloadListener((url, userAgent, contentDisposition, mimeType, contentLength) -> {
+            DownloadManager.Request request = new DownloadManager.Request(Uri.parse(url));
+            request.setMimeType(mimeType);
+            request.addRequestHeader("cookie", CookieManager.getInstance().getCookie(url));
+            request.addRequestHeader("User-Agent", userAgent);
+            request.setTitle(URLUtil.guessFileName(url, contentDisposition, mimeType));
+            request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+            request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, URLUtil.guessFileName(url, contentDisposition, mimeType));
+            DownloadManager dm = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
+            if (dm != null) {
+                dm.enqueue(request);
+                Toast.makeText(this, "Mengunduh file ke folder Download...", Toast.LENGTH_SHORT).show();
+            }
+        });
+
         btnSwitch.setOnClickListener(v -> tampilkanDialogPilihMode());
         tampilkanDialogPilihMode();
 
@@ -99,7 +159,7 @@ private static final String URL_OFFLINE_DOMAIN = "http://cbt.smeksapur.local/cbt
         };
 
         new AlertDialog.Builder(this)
-            .setTitle("Pilih Server Ujian CBT Siswa")
+            .setTitle("Pilih Server Admin / Proktor CBT")
             .setCancelable(false)
             .setItems(pilihan, (dialog, which) -> {
                 if (which == 0) {
@@ -107,7 +167,7 @@ private static final String URL_OFFLINE_DOMAIN = "http://cbt.smeksapur.local/cbt
                 } else if (which == 1) {
                     muatServer(URL_OFFLINE_DOMAIN);
                 } else if (which == 2) {
-                    muatServer(formatUrlSiswa(savedIp));
+                    muatServer(formatUrlAdmin(savedIp));
                 } else if (which == 3) {
                     tampilkanDialogInputIP(savedIp);
                 }
@@ -137,17 +197,17 @@ private static final String URL_OFFLINE_DOMAIN = "http://cbt.smeksapur.local/cbt
                 if (ipBaru.isEmpty()) ipBaru = DEFAULT_IP_OFFLINE;
                 prefs.edit().putString("custom_ip_offline", ipBaru).apply();
                 Toast.makeText(this, "IP Server disimpan: " + ipBaru, Toast.LENGTH_SHORT).show();
-                muatServer(formatUrlSiswa(ipBaru));
+                muatServer(formatUrlAdmin(ipBaru));
             })
             .setNegativeButton("Batal", (d, w) -> tampilkanDialogPilihMode())
             .show();
     }
 
     private String formatUrlAdmin(String rawIp) {
-    String clean = rawIp.replaceFirst("^https?://", "").replaceAll("/+$", "");
-    if (clean.endsWith(".html")) return "http://" + clean;
-    return "http://" + clean + "/proktor-lan.html";
-}
+        String clean = rawIp.replaceFirst("^https?://", "").replaceAll("/+$", "");
+        if (clean.endsWith(".html")) return "http://" + clean;
+        return "http://" + clean + "/proktor-lan.html";
+    }
 
     private void muatServer(String url) {
         webView.clearCache(true);
