@@ -14,7 +14,6 @@ import android.os.Looper;
 import android.text.InputType;
 import android.util.Base64;
 import android.view.Gravity;
-import android.view.MotionEvent;
 import android.view.View;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
@@ -96,7 +95,7 @@ public class MainActivity extends AppCompatActivity {
                 FrameLayout.LayoutParams.MATCH_PARENT
         ));
 
-        // Tombol Melayang Ganti Mode di Pojok Kiri Bawah (Auto-Hide / Auto-Show)
+        // Tombol Melayang Ganti Mode di Pojok Kiri Bawah
         btnSwitch = new Button(this);
         btnSwitch.setText("⇄ Mode");
         btnSwitch.setTextSize(11f);
@@ -123,10 +122,17 @@ public class MainActivity extends AppCompatActivity {
         settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
         webView.clearCache(true);
 
-        // Jembatan penyimpan file Blob/Base64 (seperti export Excel .xlsx dari SheetJS)
+        // Jembatan penyimpan file Blob/Base64 (export Excel .xlsx) & pendeteksi klik background
         webView.addJavascriptInterface(new BlobDownloadBridge(), "AndroidBlobBridge");
+        webView.addJavascriptInterface(new BackgroundTouchBridge(), "AndroidModeBridge");
 
-        webView.setWebViewClient(new WebViewClient());
+        webView.setWebViewClient(new WebViewClient() {
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                super.onPageFinished(view, url);
+                pasangPendeteksiKlikBackground(view);
+            }
+        });
 
         // Mendukung upload bank soal / import data dari HP Admin
         webView.setWebChromeClient(new WebChromeClient() {
@@ -181,7 +187,7 @@ public class MainActivity extends AppCompatActivity {
             tampilkanDialogPilihMode();
         });
 
-        // Mulai hitung mundur auto-hide saat pertama kali tampil
+        // Tampilkan sebentar saat aplikasi baru dibuka, lalu sembunyi otomatis
         resetTimerTombolMode();
         tampilkanDialogPilihMode();
 
@@ -200,12 +206,34 @@ public class MainActivity extends AppCompatActivity {
         });
     }
 
-    @Override
-    public boolean dispatchTouchEvent(MotionEvent ev) {
-        if (ev.getAction() == MotionEvent.ACTION_DOWN || ev.getAction() == MotionEvent.ACTION_MOVE) {
-            resetTimerTombolMode();
+    private void pasangPendeteksiKlikBackground(WebView view) {
+        String js = "javascript:(function() {" +
+                "if (window._cbtBgListenerInstalled) return;" +
+                "window._cbtBgListenerInstalled = true;" +
+                "document.addEventListener('pointerdown', function(e) {" +
+                "  var el = e.target;" +
+                "  if (!el) return;" +
+                "  if (el.closest('.card, .swal2-container, .modal-bantuan-backdrop, button, input, select, textarea, a, label')) return;" +
+                "  var tag = (el.tagName || '').toUpperCase();" +
+                "  var isBg = (tag === 'BODY' || tag === 'HTML' || " +
+                "              el.classList.contains('bg-animated') || " +
+                "              el.classList.contains('bg-overlay') || " +
+                "              el.classList.contains('container') || " +
+                "              el.id === 'bg-overlay' || " +
+                "              el.id === 'canvas-partikel');" +
+                "  if (isBg && window.AndroidModeBridge) {" +
+                "    window.AndroidModeBridge.onBackgroundClick();" +
+                "  }" +
+                "}, true);" +
+                "})();";
+        view.evaluateJavascript(js, null);
+    }
+
+    private class BackgroundTouchBridge {
+        @JavascriptInterface
+        public void onBackgroundClick() {
+            runOnUiThread(() -> resetTimerTombolMode());
         }
-        return super.dispatchTouchEvent(ev);
     }
 
     private void resetTimerTombolMode() {
