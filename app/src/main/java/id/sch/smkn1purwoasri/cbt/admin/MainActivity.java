@@ -9,9 +9,15 @@ import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
 import android.text.InputType;
+import android.util.Base64;
 import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.View;
 import android.webkit.CookieManager;
+import android.webkit.JavascriptInterface;
 import android.webkit.URLUtil;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -27,17 +33,40 @@ import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AppCompatActivity;
+import java.io.File;
+import java.io.FileOutputStream;
 
 public class MainActivity extends AppCompatActivity {
 
     private static final String URL_ONLINE = "https://jamils80.github.io/cbt-smeksapur/admin.html";
     private static final String URL_OFFLINE_DOMAIN = "http://cbt.smeksapur.local/cbt/proktor-lan.html";
     private static final String DEFAULT_IP_OFFLINE = "192.172.3.200";
+    private static final long AUTO_HIDE_DELAY_MS = 3000L; // 3 detik diam -> otomatis sembunyi
 
     private WebView webView;
+    private Button btnSwitch;
     private SharedPreferences prefs;
     private long backPressedTime = 0;
     private ValueCallback<Uri[]> fileUploadCallback;
+
+    private final Handler handlerAutoHide = new Handler(Looper.getMainLooper());
+    private final Runnable runnableHideButton = new Runnable() {
+        @Override
+        public void run() {
+            if (btnSwitch != null && btnSwitch.getVisibility() == View.VISIBLE) {
+                btnSwitch.animate()
+                        .alpha(0f)
+                        .translationY(btnSwitch.getHeight() + 40f)
+                        .setDuration(300)
+                        .withEndAction(() -> {
+                            if (btnSwitch != null) {
+                                btnSwitch.setVisibility(View.GONE);
+                            }
+                        })
+                        .start();
+            }
+        }
+    };
 
     private final ActivityResultLauncher<Intent> filePickerLauncher =
         registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
@@ -67,8 +96,8 @@ public class MainActivity extends AppCompatActivity {
                 FrameLayout.LayoutParams.MATCH_PARENT
         ));
 
-        // Tombol Melayang Ganti Mode di Pojok Kiri Bawah
-        Button btnSwitch = new Button(this);
+        // Tombol Melayang Ganti Mode di Pojok Kiri Bawah (Auto-Hide / Auto-Show)
+        btnSwitch = new Button(this);
         btnSwitch.setText("⇄ Mode");
         btnSwitch.setTextSize(11f);
         btnSwitch.setTextColor(Color.WHITE);
@@ -94,6 +123,9 @@ public class MainActivity extends AppCompatActivity {
         settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
         webView.clearCache(true);
 
+        // Jembatan penyimpan file Blob/Base64 (seperti export Excel .xlsx dari SheetJS)
+        webView.addJavascriptInterface(new BlobDownloadBridge(), "AndroidBlobBridge");
+
         webView.setWebViewClient(new WebViewClient());
 
         // Mendukung upload bank soal / import data dari HP Admin
@@ -115,23 +147,42 @@ public class MainActivity extends AppCompatActivity {
             }
         });
 
-        // Mendukung unduh rekap nilai & kartu peserta dari HP Admin
+        // Mendukung unduh rekap nilai (.xlsx) & file server dari HP Admin
         webView.setDownloadListener((url, userAgent, contentDisposition, mimeType, contentLength) -> {
-            DownloadManager.Request request = new DownloadManager.Request(Uri.parse(url));
-            request.setMimeType(mimeType);
-            request.addRequestHeader("cookie", CookieManager.getInstance().getCookie(url));
-            request.addRequestHeader("User-Agent", userAgent);
-            request.setTitle(URLUtil.guessFileName(url, contentDisposition, mimeType));
-            request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
-            request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, URLUtil.guessFileName(url, contentDisposition, mimeType));
-            DownloadManager dm = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
-            if (dm != null) {
-                dm.enqueue(request);
-                Toast.makeText(this, "Mengunduh file ke folder Download...", Toast.LENGTH_SHORT).show();
+            String fileName = URLUtil.guessFileName(url, contentDisposition, mimeType);
+            if (url != null && (url.startsWith("blob:") || url.startsWith("data:"))) {
+                if (!fileName.contains(".")) {
+                    fileName = "Rekap_Nilai_CBT.xlsx";
+                }
+                konversiBlobDanSimpan(url, fileName);
+                return;
+            }
+
+            try {
+                DownloadManager.Request request = new DownloadManager.Request(Uri.parse(url));
+                request.setMimeType(mimeType);
+                request.addRequestHeader("cookie", CookieManager.getInstance().getCookie(url));
+                request.addRequestHeader("User-Agent", userAgent);
+                request.setTitle(fileName);
+                request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+                request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName);
+                DownloadManager dm = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
+                if (dm != null) {
+                    dm.enqueue(request);
+                    Toast.makeText(this, "Mengunduh file ke folder Download...", Toast.LENGTH_SHORT).show();
+                }
+            } catch (Exception e) {
+                Toast.makeText(this, "Gagal mengunduh file: " + e.getMessage(), Toast.LENGTH_SHORT).show();
             }
         });
 
-        btnSwitch.setOnClickListener(v -> tampilkanDialogPilihMode());
+        btnSwitch.setOnClickListener(v -> {
+            resetTimerTombolMode();
+            tampilkanDialogPilihMode();
+        });
+
+        // Mulai hitung mundur auto-hide saat pertama kali tampil
+        resetTimerTombolMode();
         tampilkanDialogPilihMode();
 
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
@@ -149,6 +200,87 @@ public class MainActivity extends AppCompatActivity {
         });
     }
 
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent ev) {
+        if (ev.getAction() == MotionEvent.ACTION_DOWN || ev.getAction() == MotionEvent.ACTION_MOVE) {
+            resetTimerTombolMode();
+        }
+        return super.dispatchTouchEvent(ev);
+    }
+
+    private void resetTimerTombolMode() {
+        if (btnSwitch == null) return;
+
+        handlerAutoHide.removeCallbacks(runnableHideButton);
+        btnSwitch.animate().cancel();
+
+        if (btnSwitch.getVisibility() != View.VISIBLE) {
+            btnSwitch.setVisibility(View.VISIBLE);
+            btnSwitch.setAlpha(0f);
+            btnSwitch.setTranslationY(40f);
+            btnSwitch.animate()
+                    .alpha(1f)
+                    .translationY(0f)
+                    .setDuration(220)
+                    .start();
+        } else {
+            btnSwitch.setAlpha(1f);
+            btnSwitch.setTranslationY(0f);
+        }
+
+        handlerAutoHide.postDelayed(runnableHideButton, AUTO_HIDE_DELAY_MS);
+    }
+
+    private void konversiBlobDanSimpan(String blobUrl, String fileName) {
+        String safeFileName = fileName.replace("'", "");
+        String js = "javascript:(function() {" +
+                "var xhr = new XMLHttpRequest();" +
+                "xhr.open('GET', '" + blobUrl + "', true);" +
+                "xhr.responseType = 'blob';" +
+                "xhr.onload = function() {" +
+                "  if (this.status === 200 || this.status === 0) {" +
+                "    var reader = new FileReader();" +
+                "    reader.readAsDataURL(this.response);" +
+                "    reader.onloadend = function() {" +
+                "      AndroidBlobBridge.simpanFileBase64(reader.result, '" + safeFileName + "');" +
+                "    };" +
+                "  }" +
+                "};" +
+                "xhr.send();" +
+                "})();";
+        webView.evaluateJavascript(js, null);
+    }
+
+    private class BlobDownloadBridge {
+        @JavascriptInterface
+        public void simpanFileBase64(String base64Data, String fileName) {
+            try {
+                String cleanBase64 = base64Data.contains(",") ? base64Data.split(",")[1] : base64Data;
+                byte[] fileBytes = Base64.decode(cleanBase64, Base64.DEFAULT);
+                File dirDownload = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+                if (!dirDownload.exists()) dirDownload.mkdirs();
+
+                File targetFile = new File(dirDownload, fileName);
+                try (FileOutputStream fos = new FileOutputStream(targetFile)) {
+                    fos.write(fileBytes);
+                    fos.flush();
+                }
+
+                runOnUiThread(() -> Toast.makeText(
+                        MainActivity.this,
+                        "Tersimpan di Download: " + fileName,
+                        Toast.LENGTH_LONG
+                ).show());
+            } catch (Exception e) {
+                runOnUiThread(() -> Toast.makeText(
+                        MainActivity.this,
+                        "Gagal menyimpan file: " + e.getMessage(),
+                        Toast.LENGTH_SHORT
+                ).show());
+            }
+        }
+    }
+
     private void tampilkanDialogPilihMode() {
         String savedIp = prefs.getString("custom_ip_offline", DEFAULT_IP_OFFLINE);
         String[] pilihan = {
@@ -162,6 +294,7 @@ public class MainActivity extends AppCompatActivity {
             .setTitle("Pilih Server Admin / Proktor CBT")
             .setCancelable(false)
             .setItems(pilihan, (dialog, which) -> {
+                resetTimerTombolMode();
                 if (which == 0) {
                     muatServer(URL_ONLINE);
                 } else if (which == 1) {
@@ -197,6 +330,7 @@ public class MainActivity extends AppCompatActivity {
                 if (ipBaru.isEmpty()) ipBaru = DEFAULT_IP_OFFLINE;
                 prefs.edit().putString("custom_ip_offline", ipBaru).apply();
                 Toast.makeText(this, "IP Server disimpan: " + ipBaru, Toast.LENGTH_SHORT).show();
+                resetTimerTombolMode();
                 muatServer(formatUrlAdmin(ipBaru));
             })
             .setNegativeButton("Batal", (d, w) -> tampilkanDialogPilihMode())
@@ -212,5 +346,11 @@ public class MainActivity extends AppCompatActivity {
     private void muatServer(String url) {
         webView.clearCache(true);
         webView.loadUrl(url);
+    }
+
+    @Override
+    protected void onDestroy() {
+        handlerAutoHide.removeCallbacks(runnableHideButton);
+        super.onDestroy();
     }
 }
